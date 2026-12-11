@@ -1,0 +1,109 @@
+# WEFIK Lead Engine — worker configuration.
+# Copy to config.yaml and edit. Secrets do NOT go here: they go in .env.
+
+timezone: Asia/Kolkata
+dry_run: false            # true = do everything except paid/limited API calls and Sheet writes
+data_dir: data            # SQLite staging store, cache and logs live here
+log_dir: logs
+# Every request identifies itself. Set bot_contact_url to a page or mailto: where site owners can reach you.
+bot_contact_url: ""
+user_agent: "WEFIKLeadBot/2.0 (+{contact}) checks public business contact pages; respects robots.txt"
+
+sheet:
+  spreadsheet_id: "1nhSMadQiLeFcF33rryotD3E7n0yMhSYg2kTj3zU0rmk"
+  service_account_file: "~/.config/wefik/service-account.json"   # keep OUTSIDE the repo
+  push_batch_rows: 500
+  max_rows: 20000          # archive Won/Lost/Rejected older than archive_months to stay under this
+  archive_months: 12
+
+# Pilot scope. Add cities/categories here when the pilot passes the 95% QA target.
+pilot:
+  categories: ["Salons & Beauty", "Healthcare", "Education"]
+  cities: ["Pune", "Bengaluru", "Hyderabad"]
+
+cities:                    # bounding boxes [min_lon, min_lat, max_lon, max_lat]
+  Pune:      {state: Maharashtra, bbox: [73.70, 18.40, 74.05, 18.70]}
+  Bengaluru: {state: Karnataka,   bbox: [77.45, 12.80, 77.80, 13.15]}
+  Hyderabad: {state: Telangana,   bbox: [78.30, 17.25, 78.65, 17.55]}
+  Mumbai:    {state: Maharashtra, bbox: [72.77, 18.89, 73.05, 19.30]}
+  Chennai:   {state: Tamil Nadu,  bbox: [80.15, 12.90, 80.33, 13.20]}
+  Delhi:     {state: Delhi,       bbox: [76.84, 28.40, 77.35, 28.88]}
+
+sources:
+  overture:
+    enabled: true
+    release: "2026-11-18.0"          # see https://docs.overturemaps.org/release/latest/
+    bucket: "overturemaps-us-west-2"
+    min_confidence: 0.5
+  foursquare:
+    enabled: true                     # needs HF_TOKEN and accepting the dataset terms on Hugging Face
+    hf_path: "hf://datasets/foursquare/fsq-os-places/release/dt=2026-01-12/places/parquet/*.parquet"
+    refreshed_within_days: 730
+  osm:
+    enabled: true
+    overpass_url: "https://overpass-api.de/api/interpreter"
+    min_seconds_between_queries: 30   # Overpass fair use
+    timeout_seconds: 180
+
+dedupe:
+  name_similarity: 88        # rapidfuzz token_set_ratio 0-100
+  max_distance_m: 100
+
+crawl:
+  concurrency: 8
+  per_host_delay_seconds: 2.0
+  timeout_seconds: 20
+  max_pages_per_site: 4
+  max_redirects: 8
+  respect_robots: true
+  use_browser_for_js: false   # true needs: pip install -e .[js] && playwright install chromium
+
+audit:
+  lighthouse: true             # needs Node + Chrome: npm i -g lighthouse
+  lighthouse_daily_cap: 150
+  perf_threshold: 50
+  seo_threshold: 80
+  slow_ms: 4000
+  max_links: 15
+  old_copyright_years: 2
+  min_versions: {WordPress: "6.4", Joomla: "5.0", Drupal: "10.0"}
+  min_issues_for_type_b: 1
+
+verify:
+  stale_days: 90
+  places_live_check_top_n: 50       # Places live check only for the top-scored candidates per day
+  require_human_for_low_confidence: true
+
+# Hard caps. When a cap is reached the stage stops, logs it, and resumes next period.
+budgets:
+  brave_search:   {daily_calls: 30,  monthly_calls: 900,  usd_per_call: 0.005}
+  google_places:  {daily_calls: 200, monthly_calls: 5000, usd_per_call: 0.0, daily_usd: 2.0, monthly_usd: 20.0}
+  paid_ai:        {daily_usd: 0.50,  monthly_usd: 5.00}
+  claude:         {daily_tokens: 20000}
+
+scoring_weights:            # transparent, points; total capped at 100
+  no_website_confirmed: 30
+  no_website_unconfirmed: 15
+  per_audit_issue: 6
+  audit_max: 30
+  verified_phone: 10
+  mobile_phone: 5
+  verified_email: 10
+  corroboration_per_extra_source: 5
+  corroboration_max: 10
+  category_fit_max: 15
+
+category_fit:               # 0-15 points per category
+  "Salons & Beauty": 15
+  "Spas & Wellness": 13
+  "Healthcare": 12
+  "Education": 12
+  "Restaurants & Cafes": 10
+  "Pet Care": 12
+  "Shops & Retail": 8
+  "Other": 3
+
+ai:
+  claude_enabled: false      # Tier 3 is OFF unless you set this true (and the sheet Config CLAUDE_ENABLED)
+  cache_days: 30
+  batch_size: 5

@@ -1,0 +1,10 @@
+[Unit]
+Description=Run the WEFIK Lead Engine worker twice a day
+
+[Timer]
+OnCalendar=*-*-* 06:17,18:17
+Persistent=true
+RandomizedDelaySec=10m
+
+[Install]
+WantedBy=timers.target

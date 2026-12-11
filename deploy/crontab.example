@@ -1,0 +1,2 @@
+# crontab -e  (if you do not use systemd). Twice a day; output goes to logs/, the console stays quiet.
+17 6,18 * * * cd $HOME/wefik-lead-engine && .venv/bin/wefik run --limit 200 >> logs/cron.log 2>&1

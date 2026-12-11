@@ -1,0 +1,13 @@
+# systemd user service: one worker run. Install: see SETUP.md section 6.
+[Unit]
+Description=WEFIK Lead Engine worker run
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+WorkingDirectory=%h/wefik-lead-engine
+EnvironmentFile=%h/wefik-lead-engine/.env
+ExecStart=%h/wefik-lead-engine/.venv/bin/wefik run --limit 200
+Nice=10
+TimeoutStartSec=3h

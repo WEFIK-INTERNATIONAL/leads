@@ -1,0 +1,13 @@
+.venv/
+__pycache__/
+*.pyc
+.env
+config.yaml
+providers.yaml
+*.json.key
+service-account*.json
+data/
+logs/
+out/
+.pytest_cache/
+.clasp.json

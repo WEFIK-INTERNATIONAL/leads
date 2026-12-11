@@ -1,0 +1,83 @@
+# WEFIK Lead Engine — AI providers. Copy to providers.yaml (git-ignored). Keys live in .env only.
+#
+# Tiers (cheapest first; a task only uses the tiers listed for it):
+#   0 = local (Ollama)            free, private, no limits but your machine
+#   1 = free cloud tiers          Groq, Gemini
+#   2 = free model router         OpenRouter ":free" models
+#   3 = Claude (paid)             OFF unless ai.claude_enabled=true in config.yaml AND CLAUDE_ENABLED=TRUE on the Config tab
+#
+# LIMITS — read on 2026-12-11 from the providers' docs and secondary sources; they change often.
+# Check the live numbers in each console and edit below. The router also obeys 429 / Retry-After at run time.
+#   Groq:       limits apply per ORGANIZATION and per model (console.groq.com/docs/rate-limits). Free tier
+#               figures for llama-3.1-8b-instant are reported anywhere from 1,000 to 14,400 requests/day — we
+#               use the conservative number.
+#   Gemini:     limits apply per PROJECT, not per key; RPD resets at midnight Pacific
+#               (ai.google.dev/gemini-api/docs/rate-limits). Free Flash-Lite reported at ~15 RPM.
+#   OpenRouter: ":free" models: 20 requests/minute; 50 requests/day on accounts with < 10 credits purchased,
+#               1,000/day with >= 10 credits (openrouter.ai/docs/api/reference/limits).
+#
+# MULTIPLE KEYS: `key_envs` may list several env var names; the router rotates through them. Limits are usually
+# per organization / project, so extra keys from the same account do NOT add capacity — the limits below are
+# counted per provider, not per key. Never create extra accounts to get around limits; this project does not
+# support that and you should not do it.
+#
+# PRIVACY: free tiers may use inputs for training. Only public business data (public web page text, business
+# name/category/city, measured audit facts) is ever sent. Never client data, never personal data.
+
+balancing: least_used        # least_used | round_robin
+cooldown_seconds: 120         # after a 429/5xx with no Retry-After
+timeout_seconds: 45
+
+providers:
+  ollama:
+    tier: 0
+    enabled: false            # set true if Ollama runs on this machine (ollama pull llama3.1:8b)
+    base_url: "http://localhost:11434/v1"
+    key_envs: []
+    model: "llama3.1:8b"
+    limits: {rpm: 0, rpd: 0}  # 0 = unlimited
+  groq:
+    tier: 1
+    enabled: true
+    base_url: "https://api.groq.com/openai/v1"
+    key_envs: [GROQ_API_KEY]
+    model: "llama-3.1-8b-instant"
+    limits: {rpm: 30, rpd: 1000}
+  gemini:
+    tier: 1
+    enabled: true
+    base_url: "https://generativelanguage.googleapis.com/v1beta/openai"
+    key_envs: [GEMINI_API_KEY]
+    model: "gemini-flash-lite-latest"
+    limits: {rpm: 10, rpd: 200}
+  openrouter:
+    tier: 2
+    enabled: true
+    base_url: "https://openrouter.ai/api/v1"
+    key_envs: [OPENROUTER_API_KEY]
+    model: "meta-llama/llama-3.3-70b-instruct:free"
+    limits: {rpm: 20, rpd: 50}
+  claude:
+    tier: 3
+    enabled: true             # still OFF until both claude switches are on (see top)
+    kind: anthropic
+    key_envs: [ANTHROPIC_API_KEY]
+    model: "claude-opus-5-5"
+    limits: {rpm: 20, rpd: 100}
+
+tasks:
+  extract_contacts:           # fallback only, when deterministic extraction found nothing on a fetched page
+    tiers: [0, 1, 2]
+    max_tokens: 400
+    system: >-
+      You read the visible text of ONE business web page. List phone numbers and email addresses that belong to
+      this business. For every item copy the exact text from the page that contains it into "snippet" (copy, do not
+      rewrite). If there are none, return an empty list. Never guess or complete partial numbers.
+      Answer only with JSON: {"contacts": [{"field": "phone"|"email", "value": "...", "snippet": "..."}]}
+  polish_draft:               # top leads only, Tier 3, off by default
+    tiers: [3]
+    max_tokens: 600
+    system: >-
+      You polish a short first-contact email for a small web agency in India. Use ONLY the facts in the JSON.
+      Do not add claims, numbers, names, links or contact details. 80-140 words, plain friendly English, no
+      exclamation marks. Answer only with JSON: {"subject": "...", "body": "..."}
