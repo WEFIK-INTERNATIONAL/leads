@@ -1,6 +1,6 @@
 # TEST-REPORT.md
 
-Date: 2026-12-11 · Python 3.13 · `pytest -q`: **40 passed, 0 failed** (offline: HTTP is mocked with
+Date: 2026-12-22 · `pytest -q`: **57 passed, 0 failed** (offline: HTTP is mocked with
 `httpx.MockTransport`, DNS is monkeypatched, the Sheet is an in-memory fake).
 
 ## Automated tests (tests/)
@@ -15,6 +15,8 @@ Date: 2026-12-11 · Python 3.13 · `pytest -q`: **40 passed, 0 failed** (offline
 | Sheet push | `test_pipeline.py` | **Only machine columns are written.** A team-edited draft subject is not overwritten, and an empty draft body is filled. Notes and status are read back. Sample rows are removed. Rejected rows get the resolved `WL-` id. Dry-run writes nothing. The DNC list is permanent: deleting a row in the Sheet does not remove it. Stale leads are re-queued, except Won/Lost/DNC. |
 | AI router | `test_router.py` (9) | **429 → cooldown + failover** to another provider. 5xx twice → gives up after one retry (needs human). Invalid JSON or schema → counted as a failure. Cache hit → no call. **The daily limit is per provider, not per key.** Claude is off by default and needs both switches. Dry-run makes no calls. Batching. Schema validator. |
 | Sheet layout | `test_sheet_layout.py` (5) | All 23 tabs. Field masks are expanded. No merge straddles the frozen columns (this was a real bug found live). Machine blocks match column ownership. `sheet init` goes through the API. Daily Report row. |
+| Claims stay true | `test_accuracy.py` (16) | A site that refuses bots (robots.txt, 403, 429) is "Not checked", never "Site not working". One bad load is checked again, and failures are cached for a day, not a month. A redirect to Facebook is not followed. A meta description that exists is found whatever the quoting. A DNS timeout does not make an email invalid. Leads that keep failing go to the back of the queue. |
+| Sending (Apps Script) | `test_apps_script.py` (7 checks, needs Node) | One email per lead, even when labelling or Gmail fails half-way. A draft already sent by hand is not sent again. "Unsubscribe" counts from any address in the thread, and both addresses go to DNC. |
 | CLI | `test_cli.py` (1) | `status`, a dry-run stage, an unknown stage → exit 2, and console output of 4 lines or fewer. |
 
 ## Live checks done in this build

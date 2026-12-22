@@ -12,6 +12,7 @@ import logging
 import re
 import shutil
 from datetime import date
+from html.parser import HTMLParser
 
 from ..budget import Budget
 from ..crawl import Fetcher, same_site
@@ -26,21 +27,40 @@ def _ver(v: str) -> tuple:
     return tuple(int(x) for x in re.findall(r"\d+", v)[:3]) or (0,)
 
 
+class _MetaTags(HTMLParser):
+    """name -> content of every <meta name=...>, whatever the attribute order or quoting."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.found: dict[str, str] = {}
+
+    def handle_starttag(self, tag, attrs):
+        a = dict(attrs)
+        if tag == "meta" and a.get("name"):
+            self.found.setdefault(a["name"].strip().lower(), a.get("content") or "")
+
+
+def meta_tags(html: str) -> dict[str, str]:
+    p = _MetaTags()
+    p.feed(html or "")
+    return p.found
+
+
 def static_checks(cfg, html: str, url: str, ms: int, today: date) -> list[tuple[str, str]]:
     """[(issue, evidence)] from the homepage HTML alone (pure function, unit-tested)."""
     issues: list[tuple[str, str]] = []
     if url.startswith("http://"):
         issues.append(("No HTTPS", f"Site served over plain http: {url}"))
-    if not re.search(r'<meta[^>]+name=["\']viewport["\']', html, re.I):
+    meta = meta_tags(html)
+    if "viewport" not in meta:
         issues.append(("Not mobile-friendly (no viewport tag)", "No <meta name=\"viewport\"> in the homepage HTML"))
     t = re.search(r"(?is)<title[^>]*>(.*?)</title>", html)
     if not t or not t.group(1).strip():
         issues.append(("Missing page title", "Homepage has no <title>"))
-    if not re.search(r'<meta[^>]+name=["\']description["\'][^>]+content=["\'][^"\']{10,}', html, re.I):
+    if len(meta.get("description", "").strip()) < 10:
         issues.append(("Missing meta description", "No <meta name=\"description\"> with content"))
-    g = re.search(r'<meta[^>]+name=["\']generator["\'][^>]+content=["\']([^"\']+)["\']', html, re.I)
-    if g:
-        gen = g.group(1)
+    gen = meta.get("generator", "")
+    if gen:
         for cms, minv in (cfg.get("audit.min_versions", {}) or {}).items():
             m = re.search(cms + r"\s*([\d.]+)", gen, re.I)
             if m and _ver(m.group(1)) < _ver(str(minv)):
@@ -106,6 +126,8 @@ async def audit_lead(cfg, db: DB, fetcher: Fetcher, budget: Budget, lead: dict, 
     upd: dict = {"stage": "AUDITED"}
     if ws == Web.OFFICIAL and lead.get("website"):
         pg = await fetcher.get(lead["website"])
+        if not pg.ok or not pg.html:        # nothing was measured, so nothing may be claimed
+            raise RuntimeError(f"homepage not available for the audit: {pg.error or pg.status}")
         issues = static_checks(cfg, pg.html, pg.final_url or lead["website"], pg.ms, today)
         issues += await broken_links(cfg, fetcher, pg.final_url or lead["website"], pg.html)
         issues += await lighthouse(cfg, budget, pg.final_url or lead["website"])
@@ -117,9 +139,12 @@ async def audit_lead(cfg, db: DB, fetcher: Fetcher, budget: Budget, lead: dict, 
         upd.update(lead_type=LeadType.B, service="Website redesign",
                    issues=lead.get("issues") or "• Website not loading",
                    issue_evidence=lead.get("issues") or "Homepage did not load")
+    elif ws == Web.NOT_CHECKED:
+        upd.update(lead_type=LeadType.NONE, service="", issues="", issue_evidence="")
     elif ws == Web.NONE_CONFIRMED:
         upd.update(lead_type=LeadType.A, service="New website", issues="", issue_evidence="")
     else:   # social/directory only, or not fully confirmed
-        upd.update(lead_type=LeadType.A_UNCONFIRMED if ws != Web.SOCIAL_ONLY else LeadType.A, service="New website")
+        upd.update(lead_type=LeadType.A_UNCONFIRMED if ws != Web.SOCIAL_ONLY else LeadType.A, service="New website",
+                   issues="", issue_evidence="")
     db.update_lead(lead["lead_key"], **upd)
     return upd

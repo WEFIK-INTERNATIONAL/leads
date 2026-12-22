@@ -33,7 +33,8 @@ The Google Sheet is your whole tool. A worker program adds checked leads to it t
    overwritten). Then tick **Approved To Email**.
 2. Menu **WEFIK → Create Gmail drafts for approved leads**. Review them in Gmail → Drafts.
 3. Sending stays **OFF** until an admin switches it on in Config. Once it is on, an admin uses **WEFIK → Start sending**,
-   which sends at most 20 a day, spaced out.
+   which sends at most 20 a day, spaced out. A business this Gmail account has already written to is marked
+   **Sent by hand** and skipped. If a row stays on **Sending**, the email may not have gone out: check Gmail → Sent.
 4. **WEFIK → Check replies and bounces** marks replies and bounces. Anyone who asks to unsubscribe goes to Do Not Contact.
 
 ## Never

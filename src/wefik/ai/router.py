@@ -154,9 +154,13 @@ class Router:
             raise ProviderError(f"HTTP {r.status_code}", r.status_code, float(ra) if ra.replace(".", "").isdigit() else 0)
         if r.status_code >= 400:
             raise ProviderError(f"HTTP {r.status_code}: {r.text[:120]}", r.status_code)
-        j = r.json()
-        u = j.get("usage", {}) or {}
-        return j["choices"][0]["message"]["content"] or "", int(u.get("prompt_tokens", 0)), int(u.get("completion_tokens", 0))
+        try:
+            j = r.json()
+            u = j.get("usage", {}) or {}
+            return (j["choices"][0]["message"]["content"] or "", int(u.get("prompt_tokens") or 0),
+                    int(u.get("completion_tokens") or 0))
+        except (KeyError, IndexError, TypeError, AttributeError) as e:      # some providers put errors in a 200
+            raise ProviderError(f"unexpected answer: {r.text[:120]}", 502) from e
 
     async def _claude(self, name: str, system: str, user: str, max_tokens: int) -> tuple[str, int, int]:
         import anthropic

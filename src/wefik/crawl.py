@@ -20,6 +20,8 @@ from .normalize import host_of
 BLOCKED_DOMAINS = ("goo.gl", "g.page", "facebook.com", "fb.com", "fb.me", "instagram.com")
 ROBOTS_TTL_DAYS = 7
 PAGE_TTL_DAYS = 30
+FAILED_PAGE_TTL_DAYS = 1                # a bad day for a website must not follow it around for a month
+REFUSED = {401, 403, 406, 429, 451}     # the site answered but does not want bots: it works, we just may not look
 
 
 def is_blocked(url: str) -> bool:
@@ -30,6 +32,16 @@ def is_blocked(url: str) -> bool:
     if h.startswith("google.") or ".google." in "." + h:
         return True
     return any(h == d or h.endswith("." + d) for d in BLOCKED_DOMAINS)
+
+
+class BlockedRedirect(httpx.RequestError):
+    """A page tried to send us to a host we never fetch."""
+
+
+async def _refuse_blocked_hosts(request: httpx.Request) -> None:
+    """Runs before every request, including each redirect hop, so a redirect cannot get around the blocklist."""
+    if is_blocked(str(request.url)):
+        raise BlockedRedirect(str(request.url), request=request)
 
 
 @dataclass
@@ -46,6 +58,16 @@ class Page:
     def ok(self) -> bool:
         return 200 <= self.status < 400 and not self.error
 
+    @property
+    def refused(self) -> bool:
+        """We were not allowed to look (robots.txt, policy, 403...). That says nothing about whether the site works."""
+        return self.status in REFUSED or self.error.startswith("Blocked by")
+
+    @property
+    def may_recover(self) -> bool:
+        """Timeouts, connection problems and server errors deserve a second look."""
+        return not self.ok and not self.refused and (self.status == 0 or self.status >= 500)
+
 
 class Fetcher:
     def __init__(self, cfg, db: DB, transport: httpx.AsyncBaseTransport | None = None):
@@ -58,7 +80,8 @@ class Fetcher:
         self.client = httpx.AsyncClient(
             headers={"User-Agent": cfg.user_agent, "Accept-Language": "en-IN,en;q=0.8"},
             timeout=float(cfg.get("crawl.timeout_seconds", 20)), follow_redirects=True,
-            max_redirects=int(cfg.get("crawl.max_redirects", 8)), transport=transport)
+            max_redirects=int(cfg.get("crawl.max_redirects", 8)), transport=transport,
+            event_hooks={"request": [_refuse_blocked_hosts]})
         self.requests_made = 0
 
     async def close(self) -> None:
@@ -111,9 +134,12 @@ class Fetcher:
     async def get(self, url: str, use_cache: bool = True) -> Page:
         if use_cache:
             row = self.db.one("SELECT * FROM pages WHERE url=?", [url])
-            if row and datetime.fromisoformat(row["fetched_at"]) > datetime.now() - timedelta(days=PAGE_TTL_DAYS):
-                return Page(url, row["final_url"] or "", row["status"] or 0, row["ms"] or 0, row["ssl_ok"],
-                            row["html"] or "", row["error"] or "")
+            if row:
+                pg = Page(url, row["final_url"] or "", row["status"] or 0, row["ms"] or 0, row["ssl_ok"],
+                          row["html"] or "", row["error"] or "")
+                ttl = timedelta(days=PAGE_TTL_DAYS if pg.ok else FAILED_PAGE_TTL_DAYS)
+                if datetime.fromisoformat(row["fetched_at"]) > datetime.now() - ttl:
+                    return pg
         if not await self.allowed(url):
             pg = Page(url, error="Blocked by robots.txt or by policy (no Google Maps / Facebook scraping)")
             self._store(pg)
@@ -129,6 +155,8 @@ class Fetcher:
                 html = r.text[:1_500_000] if ("html" in ctype or not ctype) else ""
                 pg = Page(url, str(r.url), r.status_code, int((time.monotonic() - t0) * 1000),
                           1 if str(r.url).startswith("https://") else 0, html)
+            except BlockedRedirect as e:
+                pg = Page(url, final_url=str(e), error="Blocked by policy: redirects to a site we never fetch")
             except httpx.ConnectError as e:
                 ssl_bad = "SSL" in str(e) or "CERTIFICATE" in str(e).upper()
                 pg = Page(url, error=("SSL certificate problem: " if ssl_bad else "Could not connect: ") + str(e)[:150],
@@ -151,10 +179,14 @@ class Fetcher:
             lock = await self._polite(host)
             try:
                 r = await self.client.head(url)
-                if r.status_code in (403, 405, 501):
+                if r.status_code >= 400:              # many servers answer HEAD wrongly
                     r = await self.client.get(url)
                 self.requests_made += 1
+                if r.status_code in REFUSED:
+                    return True, r.status_code, "not checked (the site refuses bots)"
                 return r.status_code < 400, r.status_code, ""
+            except BlockedRedirect:
+                return True, 0, "not checked (policy)"
             except httpx.HTTPError as e:
                 return False, 0, type(e).__name__
             finally:

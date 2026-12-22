@@ -52,7 +52,7 @@ def run_import(cfg, db: DB, today: date, cities: list[str]) -> dict:
     return out
 
 
-async def _each(leads: list[dict], fn, concurrency: int) -> int:
+async def _each(db: DB, leads: list[dict], fn, concurrency: int) -> int:
     sem = asyncio.Semaphore(concurrency)
     done = 0
 
@@ -64,6 +64,8 @@ async def _each(leads: list[dict], fn, concurrency: int) -> int:
                 done += 1
             except Exception as e:      # a single bad site never stops the stage
                 log.warning("lead %s failed: %s", lead["lead_key"], e)
+                # Leads that keep failing go to the back of the queue instead of using up every run's limit.
+                db.x("UPDATE leads SET fail_count=COALESCE(fail_count,0)+1 WHERE lead_key=?", [lead["lead_key"]])
 
     await asyncio.gather(*(one(lead) for lead in leads))
     return done
@@ -84,7 +86,7 @@ async def run(cfg, stages: list[str] | None = None, limit: int = 200, today: dat
     stats: dict = {}
 
     def pick(stage: str) -> list[dict]:
-        return db.all(f"SELECT * FROM leads WHERE stage=? {where} ORDER BY date_found LIMIT ?", [stage, *params, limit])
+        return db.all(f"SELECT * FROM leads WHERE stage=? {where} ORDER BY COALESCE(fail_count,0), date_found LIMIT ?", [stage, *params, limit])
 
     try:
         if "import" in stages:
@@ -98,16 +100,16 @@ async def run(cfg, stages: list[str] | None = None, limit: int = 200, today: dat
             sync.read_dnc(sheet, db)
             stats["stale"] = sync.mark_stale(cfg, db, today)
         if "presence" in stages:
-            n = await _each(pick("NEW"), lambda l: presence.check_lead(cfg, db, fetcher, budget, l, day), conc)
+            n = await _each(db, pick("NEW"), lambda l: presence.check_lead(cfg, db, fetcher, budget, l, day), conc)
             db.log_stage(day, "presence", n); db.commit(); stats["presence"] = n
         if "extract" in stages:
-            n = await _each(pick("PRESENCE"), lambda l: extract.extract_lead(cfg, db, fetcher, l, router), conc)
+            n = await _each(db, pick("PRESENCE"), lambda l: extract.extract_lead(cfg, db, fetcher, l, router), conc)
             db.log_stage(day, "contacts", n); db.commit(); stats["extract"] = n
         if "audit" in stages:
-            n = await _each(pick("CONTACTS"), lambda l: audit.audit_lead(cfg, db, fetcher, budget, l, today), conc)
+            n = await _each(db, pick("CONTACTS"), lambda l: audit.audit_lead(cfg, db, fetcher, budget, l, today), conc)
             db.log_stage(day, "audited", n); db.commit(); stats["audit"] = n
         if "verify" in stages:
-            n = await _each(pick("AUDITED"), lambda l: verify.verify_lead(cfg, db, budget, l, today), conc)
+            n = await _each(db, pick("AUDITED"), lambda l: verify.verify_lead(cfg, db, budget, l, today), conc)
             db.commit(); stats["verify"] = n
         if "score" in stages:
             stats["score"] = score.score_all(cfg, db)
@@ -117,8 +119,7 @@ async def run(cfg, stages: list[str] | None = None, limit: int = 200, today: dat
             cands = db.all(f"SELECT * FROM leads WHERE stage='VERIFIED' AND COALESCE(place_id,'')='' {where} "
                            "ORDER BY score DESC LIMIT ?", [*params, top])
             async with httpx.AsyncClient(timeout=20) as pc:
-                for lead in cands:
-                    await verify.verify_lead(cfg, db, budget, lead, today, places_client=pc)
+                await _each(db, cands, lambda l: verify.verify_lead(cfg, db, budget, l, today, places_client=pc), 1)
             stats["places"] = len(cands)
             score.score_all(cfg, db)
         for status, ev in (("Auto-Verified", "auto_verified"), ("Needs human review", "needs_review")):

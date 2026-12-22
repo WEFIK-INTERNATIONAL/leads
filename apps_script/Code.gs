@@ -260,6 +260,21 @@ function sentToday_() {
   return Number(props.getProperty('sent_' + today_()) || 0);
 }
 
+/** The thread of the last email this Gmail account sent to the address, or null. */
+function sentThread_(email) {
+  var th = GmailApp.search('in:sent to:' + email, 0, 1);
+  return th.length ? th[0] : null;
+}
+
+function labelName_() { return String(cfg_('GMAIL_LABEL') || '').trim() || 'WEFIK Outreach'; }
+function label_() { return GmailApp.getUserLabelByName(labelName_()) || GmailApp.createLabel(labelName_()); }
+
+/** Every address this account sends from, lowercase. */
+function ownAddresses_() {
+  return [Session.getEffectiveUser().getEmail()].concat(GmailApp.getAliases())
+    .map(function (a) { return String(a).toLowerCase(); }).filter(String);
+}
+
 /** One email per tick: re-checks every rule at send time. */
 function sendTick() {
   if (cfg_('SEND_ENABLED') !== true) { stopSending(true); return; }
@@ -276,27 +291,36 @@ function sendTick() {
       if (!subj || !body) continue;
       // Ticks are 5 minutes apart (always more than SEND_MAX_GAP_SECONDS); add a little random jitter on top.
       Utilities.sleep(Math.floor(Math.random() * 30000));
-      var draftId = val_(d, row, 'Gmail Draft ID'), msg;
-      if (draftId) {
-        try { msg = GmailApp.getDraft(draftId).send(); } catch (e) { msg = null; }
+      var draftId = val_(d, row, 'Gmail Draft ID'), thread = null, draft = null, already = false;
+      // A person may have sent (or already emailed from) this Gmail account by hand: never write to them twice.
+      thread = sentThread_(val_(d, row, 'Email'));
+      already = !!thread;
+      if (!already && draftId) {
+        try { draft = GmailApp.getDraft(draftId); } catch (e) { draft = null; }
       }
-      if (!msg) {
-        GmailApp.sendEmail(val_(d, row, 'Email'), subj, body + footer_(), { name: cfg_('SENDER_NAME') });
-        var th = GmailApp.search('to:' + val_(d, row, 'Email') + ' subject:"' + subj.replace(/"/g, '') + '" in:sent', 0, 1);
-        msg = th.length ? th[0].getMessages()[th[0].getMessageCount() - 1] : null;
-      }
-      var thread = msg ? msg.getThread() : null;
-      if (thread) {
-        var label = GmailApp.getUserLabelByName(cfg_('GMAIL_LABEL')) || GmailApp.createLabel(cfg_('GMAIL_LABEL'));
-        thread.addLabel(label);
-        setCell_(d, i, 'Gmail Thread ID', thread.getId());
-      }
+      // The row is marked BEFORE the email leaves. If anything below fails, one email may go unsent and a person sees
+      // "Sending"; the other way round the same business would get the same email every five minutes.
       setCell_(d, i, 'Email Sent Date', new Date());
-      setCell_(d, i, 'Email Result', 'Sent');
+      setCell_(d, i, 'Email Result', already ? 'Sent by hand' : 'Sending');
+      SpreadsheetApp.flush();
+      if (!already) {
+        PropertiesService.getScriptProperties().setProperty('sent_' + today_(), String(sentToday_() + 1));
+        if (draft) {
+          thread = draft.send().getThread();
+        } else {
+          GmailApp.sendEmail(val_(d, row, 'Email'), subj, body + footer_(), { name: cfg_('SENDER_NAME') });
+          thread = sentThread_(val_(d, row, 'Email'));
+        }
+        setCell_(d, i, 'Email Result', 'Sent');
+      }
+      if (thread) {
+        setCell_(d, i, 'Gmail Thread ID', thread.getId());
+        try { thread.addLabel(label_()); } catch (e) { console.warn('Could not label the thread: ' + e); }
+      }
       if (!val_(d, row, 'Lead Status') || val_(d, row, 'Lead Status') === 'New') setCell_(d, i, 'Lead Status', 'Contacted');
       SpreadsheetApp.getActive().getSheetByName(LOG_TAB).appendRow([new Date(), row[0], val_(d, row, 'Business Name'),
-        'Email', user_() || 'Apps Script', 'Email sent', subj, '', new Date(), 'Apps Script']);
-      PropertiesService.getScriptProperties().setProperty('sent_' + today_(), String(sentToday_() + 1));
+        'Email', user_() || 'Apps Script', 'Email sent', subj, already ? 'Sent by hand from Gmail' : '', new Date(),
+        'Apps Script']);
       return;                                   // exactly one per tick = spaced sends
     }
   } finally {
@@ -314,8 +338,8 @@ function checkReplies() {
     var e = String(val_(d, row, 'Email') || '').toLowerCase();
     if (e && val_(d, row, 'Email Sent Date')) byEmail[e] = i;
   });
-  var replies = 0, bounces = 0, unsubs = 0;
-  var threads = GmailApp.search('label:"' + cfg_('GMAIL_LABEL') + '" newer_than:' + days + 'd', 0, 200)
+  var replies = 0, bounces = 0, unsubs = 0, own = ownAddresses_();
+  var threads = GmailApp.search('label:"' + labelName_() + '" newer_than:' + days + 'd', 0, 200)
     .concat(GmailApp.search('from:(mailer-daemon OR postmaster) newer_than:' + days + 'd', 0, 100));
   threads.forEach(function (th) {
     th.getMessages().forEach(function (m) {
@@ -329,13 +353,16 @@ function checkReplies() {
         bounces++;
         return;
       }
-      if (i === undefined || from.indexOf(String(val_(d, d.rows[i], 'Email')).toLowerCase()) < 0) return;
+      // Anyone in this lead's thread except us counts: people often answer from another address, and "stop" is "stop".
+      if (i === undefined || own.some(function (a) { return from.indexOf(a) >= 0; })) return;
       var firstLines = body.split('\n').slice(0, 8).join(' ').toLowerCase();
       if (/\bunsubscribe\b|\bstop\b|do not (contact|email)|remove me/.test(firstLines)) {
         if (val_(d, d.rows[i], 'Lead Status') === ST.DNC) return;
         setCell_(d, i, 'Lead Status', ST.DNC);
         setCell_(d, i, 'Email Result', 'Unsubscribed');
-        addDnc_('', val_(d, d.rows[i], 'Email'), '', 'Asked to unsubscribe (email reply)', d.rows[i][0]);
+        var written = String(val_(d, d.rows[i], 'Email')).toLowerCase(), sender = (from.match(/[^\s<>"]+@[^\s<>"]+/) || [''])[0];
+        addDnc_('', written, '', 'Asked to unsubscribe (email reply)', d.rows[i][0]);
+        if (sender && sender !== written) addDnc_('', sender, '', 'Asked to unsubscribe (email reply)', d.rows[i][0]);
         unsubs++;
       } else if (val_(d, d.rows[i], 'Email Result') !== 'Replied') {
         setCell_(d, i, 'Email Result', 'Replied');

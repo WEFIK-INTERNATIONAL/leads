@@ -2,7 +2,8 @@
 
 For each NEW lead:
   1. Websites already in the open datasets are classified (official / social / directory).
-  2. An official site is fetched (robots.txt respected). Reachable -> "Official site found"; not -> "Site not working".
+  2. An official site is fetched (robots.txt respected). Reachable -> "Official site found"; not reachable twice in a
+     row -> "Site not working"; it refuses bots (robots.txt, 403, 429) -> "Not checked", because it may work fine.
   3. Only social / directory links -> "Directory or social only".
   4. No website at all -> a budget-capped Brave web search for "<name> <city>". A result counts as the official
      site only if its page names the business AND shows the same phone or the same city. If the search ran and found
@@ -97,12 +98,22 @@ async def check_lead(cfg, db: DB, fetcher: Fetcher, budget: Budget, lead: dict, 
         if is_blocked(site):
             continue
         pg = await fetcher.get(site)
+        if pg.may_recover:
+            pg = await fetcher.get(site, use_cache=False)     # never call a site broken after one bad answer
         if pg.ok and pg.html:
-            upd.update(website=pg.final_url or site, website_status=Web.OFFICIAL)
+            upd.update(website=pg.final_url or site, website_status=Web.OFFICIAL, issues="")
             db.update_lead(lead["lead_key"], **upd)
             return upd
-        upd.update(website=site, website_status=Web.BROKEN, issues=f"Website not loading: {pg.error or pg.status}")
-    if upd.get("website_status") == Web.BROKEN:
+        if pg.refused and pg.final_url and classify_url(pg.final_url) == "social":
+            links["social"].append(pg.final_url)              # the "website" only forwards to a social page
+            k = social_kind(pg.final_url)
+            if k in ("facebook", "instagram"):
+                upd.setdefault(k, pg.final_url)
+        elif pg.ok or pg.refused:
+            upd.update(website=site, website_status=Web.NOT_CHECKED, issues="")
+        elif upd.get("website_status") != Web.NOT_CHECKED:
+            upd.update(website=site, website_status=Web.BROKEN, issues=f"Website not loading: {pg.error or pg.status}")
+    if upd.get("website_status") in (Web.BROKEN, Web.NOT_CHECKED):
         db.update_lead(lead["lead_key"], **upd)
         return upd
     if links["social"] or links["directory"]:

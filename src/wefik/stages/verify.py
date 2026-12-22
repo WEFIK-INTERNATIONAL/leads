@@ -42,6 +42,8 @@ def has_mx(domain: str) -> bool:
         return _mx_cache[domain]
     try:
         ok = len(dns.resolver.resolve(domain, "MX", lifetime=8)) > 0
+    except dns.exception.Timeout:
+        raise                       # no answer is not a "no": the lead stays in its stage and is tried again
     except (dns.exception.DNSException, OSError):
         ok = False
     _mx_cache[domain] = ok
